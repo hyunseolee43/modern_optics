@@ -1,13 +1,13 @@
-"""Compare measured 3D point-spread functions with previous Fourier-optics simulations.
+"""Compare measured 3D PSFs with light-sheet illumination × detection simulations.
 
 Install on your Windows computer (if needed):
     pip install numpy scipy matplotlib tifffile
 
 Run:
-    python compare_experimental_simulated_psf.py
+    python compare_exp_vs_simulation_light_sheet.py
 
 If only the ZIP is available, this also works:
-    python compare_experimental_simulated_psf.py --zip "cropped_center block aperture 2.zip"
+    python compare_exp_vs_simulation_light_sheet.py --zip "cropped_center block aperture 2.zip"
 
 The two figures and a CSV summary are saved to Lab 3/PSF_comparison/.
 """
@@ -57,8 +57,8 @@ EXPLICIT_ORIGINAL_FRAME_INDICES: dict[tuple[int, int], list[int]] = {}
 # CAMERA/image plane. Convert to object/stage coordinates for 5x magnification:
 # x_obj = x_image / M; z_obj = z_image / M^2 (paraxial conjugate relation).
 # This assumes the simulation's pupil approximates the actual imaging pupil.
-MODEL_XY_SCALE = 1.0 / MAGNIFICATION
-MODEL_Z_SCALE = 1.0 / MAGNIFICATION**2
+# New NPZ files already include explicit object/stage coordinates. Do not
+# divide those coordinates by magnification again.
 
 # Optional orientation corrections if the microscope flips/mirrors the image.
 FLIP_EXPERIMENT_X = False
@@ -196,8 +196,15 @@ def simulation_psf(npz_file, xy_um, z_um):
     with np.load(npz_file) as data:
         xy0 = np.asarray(data['camera_pixel_integrated_psf'], dtype=float)
         xz0 = np.asarray(data['camera_pixel_integrated_psf_xz'], dtype=float)
-        model_x = np.asarray(data['image_um']) * MODEL_XY_SCALE
-        model_z = np.asarray(data['z_um']) * MODEL_Z_SCALE
+        if ('model_type' not in data or
+                str(data['model_type'].item()) != 'gaussian_light_sheet_times_detection'):
+            raise ValueError(f'{npz_file}: old detection-only model; rerun simulation_light_sheet.py first.')
+        if not np.isclose(float(data['magnification']), MAGNIFICATION):
+            raise ValueError(f'{npz_file}: model and experimental magnifications disagree.')
+        model_x = np.asarray(data['object_xy_um'], dtype=float)
+        model_z = np.asarray(data['object_z_um'], dtype=float)
+        sheet_fwhm = float(data['light_sheet_fwhm_um'])
+        print(f'  Model sheet intensity FWHM: {sheet_fwhm:g} µm (object space)')
 
     # Map the same object-side coordinates as the experimental stacks.
     zz_xy, yy_xy, xx_xy = np.meshgrid(np.array([0]), xy_um, xy_um, indexing='ij')
@@ -261,8 +268,8 @@ def plot_comparisons(results, xy_um, z_um, dest):
             if col == 0:
                 axes.text(-0.25, .5, f"Aperture {k}\n{data['name']}", transform=axes.transAxes,
                           rotation=90, va='center', ha='center', fontsize=11, weight='bold')
-    fig.suptitle('Pixel-integrated PSF: numerical simulation vs measured 3D stacks\n'
-                 'Each panel individually normalized to in-focus peak; displayed as log10 intensity', fontsize=13)
+    fig.suptitle('Light-sheet × detection PSF: numerical simulation vs measured 3D stacks\n'
+                 'Each model/measurement pair of slices shares its in-focus normalization; log10 intensity', fontsize=13)
     fig.savefig(dest / 'PSF_xy_xz_simulation_vs_experiment.png', dpi=220, bbox_inches='tight')
     plt.close(fig)
 
@@ -283,7 +290,7 @@ def plot_comparisons(results, xy_um, z_um, dest):
             x = coords[col]
             s = sim_profiles[col]
             e = exp_profiles[col]
-            a.plot(x, s, '--', color='black', label='Simulation', linewidth=1.8)
+            a.plot(x, s, '--', color='black', label='Light-sheet × detection', linewidth=1.8)
             a.plot(x, e, '-', color='#126eb1', label='Experiment (mean of 3)', linewidth=2)
             for trial in data['trials']:
                 trace = (trial[zc, c, :] if col == 0 else
